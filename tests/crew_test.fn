@@ -79,6 +79,9 @@ test "jobs go to the one who was busy last" {
     while value < 20 {
         const asking = spawn ask(crew.Jobs.clone(), value, 0)
         expect($asking.wait() == value * 10)
+        // The worker answers first, and is free a little later.
+        const resting = spawn rest(10)
+        $resting.wait()
         value += 1
     }
 }
@@ -124,4 +127,50 @@ test "workers end with the crew" {
         total += $one.wait()
     }
     expect(total == 1)
+}
+
+// Counts how often there was nothing to do, until there is a job.
+task count($place own Place<job>) u64 {
+    var current = place
+    var times u64 = 0
+    while true {
+        const waiting = current.NextWithin(time.Milliseconds(20))
+        const waited = $waiting.wait()
+        match waited {
+            Over: {
+                return 1000
+            }
+            Nothing(place): {
+                current = place
+                times += 1
+            }
+            Job(turn): {
+                const Turn { Place Job } = turn
+                const job { value pause reply } = Job
+                // Nobody has to wait for the answer any more.
+                discard reply.send(times)
+                current = Place
+            }
+        }
+    }
+    times
+}
+
+test "a worker notices that there is nothing to do" {
+    const crew = New<job>(1)
+    const Crew { Jobs Places Sharing } = crew
+    var places = Places
+    const place = places.Pop() else {
+        panic("no place")
+    }
+    const counting = spawn count($place)
+    const resting = spawn rest(150)
+    $resting.wait()
+    const first = spawn ask(Jobs.clone(), 1, 0)
+    const times = $first.wait()
+    expect(times >= 2 && times < 9)
+    const second = spawn ask(Jobs.clone(), 1, 0)
+    expect($second.wait() >= times)
+    discard Sharing
+    expect($counting.wait() == 1000)
 }

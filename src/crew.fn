@@ -1,6 +1,7 @@
 package crew
 
 import std.concurrent
+import std.time
 import vec
 
 // Where a worker gets its jobs. Give each worker one place.
@@ -18,6 +19,26 @@ struct Place<T> {
         const mine = self
         spawn next<T>($mine)
     }
+
+    // Does the same, but only for some time. A worker can then close what it
+    // holds before it waits again.
+    fn NextWithin($self, patience time.Duration) Task<Outcome<T>> {
+        const mine = self
+        const least i64 = 1
+        const asked = patience.Nanoseconds()
+        const limit = asked if asked > least else least
+        spawn nextWithin<T>($mine, limit)
+    }
+}
+
+// What came of waiting for a job for some time.
+enum Outcome<T> {
+    // Holds the next job.
+    Job(turn Turn<T>)
+    // Holds the place, for there was no job in this time.
+    Nothing(place own Place<T>)
+    // There will be no more jobs.
+    Over
 }
 
 // A job, and the place to ask for the next one.
@@ -30,24 +51,76 @@ struct Turn<T> {
 }
 
 task next<T>($place own Place<T>) Option<Turn<T>> {
-    const Place { Number jobs free isNew } = place
-    if !isNew {
-        const told = free.send(Number)
-        told else {
-            return .None
-        }
+    const telling = spawn told<T>($place)
+    const free = $telling.wait()
+    const mine = free else {
+        return .None
     }
+    const Place { Number jobs free as freed isNew } = mine
     const received = jobs.receive()
     const job = received else {
         return .None
     }
+    .Some(Turn<T> {
+        Place = own Place<T> {
+            Number = Number
+            jobs = jobs
+            free = freed
+            isNew = false
+        }
+        Job = job
+    })
+}
+
+task nextWithin<T>(
+    $place own Place<T>,
+    nanoseconds i64
+) Outcome<T> {
+    const limit = u64.From(nanoseconds) else {
+        return .Over
+    }
+    const telling = spawn told<T>($place)
+    const free = $telling.wait()
+    const mine = free else {
+        return .Over
+    }
+    const Place { Number jobs free as freed isNew } = mine
+    var job Option<T> = .None
+    select {
+        const one = jobs.receive(): {
+            job = .Some(one)
+        }
+        timeout limit: {}
+        else error: {
+            return .Over
+        }
+    }
     const again = own Place<T> {
         Number = Number
         jobs = jobs
-        free = free
-        isNew = false
+        free = freed
+        isNew = job.IsNone()
     }
-    .Some(Turn<T> { Place = again Job = job })
+    match job {
+        Some(found): .Job(turn = Turn<T> { Place = again Job = found })
+        None: .Nothing(place = again)
+    }
+}
+
+// Tells the crew that the worker is free, once for each job.
+task told<T>($place own Place<T>) Option<own Place<T>> {
+    if place.isNew return .Some(place)
+    const Place { Number jobs free isNew } = place
+    const sent = free.send(Number)
+    sent else {
+        return .None
+    }
+    .Some(own Place<T> {
+        Number = Number
+        jobs = jobs
+        free = free
+        isNew = true
+    })
 }
 
 // Workers that share their jobs. Whoever has a clone of `Jobs` can send one:

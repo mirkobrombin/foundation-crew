@@ -5,6 +5,7 @@ how much happens at once.
 
 - `New` makes a `Crew` with a number of places. Start one worker for each of its `Places`.
 - `Next` waits for the next job of a place. It gives nothing when there will be no more, and the worker ends.
+- `NextWithin` waits only for some time, so that a worker can close what it holds when there is nothing to do.
 - `Jobs` takes the jobs. Give each task that has some a clone of it. A job waits until a worker is free.
 
 Who was busy last gets the next job first. With little to do, few workers do it all, and the others can rest or close what they
