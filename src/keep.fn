@@ -1,0 +1,119 @@
+package crew
+
+import std.concurrent
+import vec
+
+// Holds tasks that come and go, such as one for each request to a server. A
+// task that has ended is let go at once, so the number of those that ever were
+// makes no difference.
+@concurrent.Transferable()
+struct Keeper {
+    // Takes the tasks. Whoever starts some gets a clone of it.
+    Tasks Sender<Task<void>>
+    keeping Task<void>
+
+    // Waits until all clones of `Tasks` are gone and all tasks have ended. When
+    // the keeper is dropped instead, the tasks are told to end.
+    fn Close($self) Task<void> {
+        const Keeper { Tasks keeping } = self
+        discard Tasks
+        keeping
+    }
+}
+
+// Starts to hold tasks.
+fn Keep() own Keeper {
+    const Channel { sender receiver } = channel<Task<void>>(16)
+    own Keeper { Tasks = sender keeping = spawn keep($receiver) }
+}
+
+// The tasks that are held, each in a seat with a number. Empty seats are taken
+// again.
+struct seats {
+    tasks vec.Vec<seat>
+    free vec.Vec<usize>
+    count usize
+}
+
+struct seat {
+    work Option<Task<void>>
+}
+
+methods seats {
+    // Finds a seat for the next task.
+    fn next(&self) usize {
+        self.count += 1
+        const number = self.free.Pop() else {
+            self.tasks.Push(seat { work = .None })
+            return self.tasks.Len() - 1
+        }
+        number
+    }
+
+    fn sit(&self, number usize, $work Task<void>) void {
+        // The seat was empty.
+        discard self.tasks.Put(number, seat { work = .Some(work) })
+    }
+
+    // Takes a task that has ended out of its seat.
+    fn leave(&self, number usize) Option<Task<void>> {
+        self.count -= 1
+        self.free.Push(number)
+        const left = self.tasks.Put(number, seat { work = .None })
+        const seat = left else {
+            return .None
+        }
+        const seat { work } = seat
+        work
+    }
+}
+
+task keep($tasks Receiver<Task<void>>) void {
+    const Channel { sender receiver } = channel<usize>(16)
+    var all = seats {
+        tasks = vec.New<seat>()
+        free = vec.New<usize>()
+        count = 0
+    }
+    var isOpen = true
+    while isOpen {
+        var ended Option<Task<void>> = .None
+        select {
+            const work = tasks.receive(): {
+                const number = all.next()
+                all.sit(number, spawn follow($work, number, sender.clone()))
+            }
+            const number = receiver.receive(): {
+                ended = all.leave(number)
+            }
+            else error: {
+                isOpen = false
+            }
+        }
+        const letting = spawn letGo($ended)
+        $letting.wait()
+    }
+    while all.count > 0 {
+        const received = receiver.receive()
+        const number = received else {
+            // This task shall end, and so shall those that it holds.
+            return
+        }
+        const letting = spawn letGo(all.leave(number))
+        $letting.wait()
+    }
+}
+
+// Waits for a task and tells that it has ended.
+task follow($work Task<void>, number usize, $ends Sender<usize>) void {
+    $work.wait()
+    // When this fails, nobody holds the task any more.
+    discard ends.send(number)
+}
+
+task letGo($ended Option<Task<void>>) void {
+    const work = ended else {
+        return
+    }
+    $work.wait()
+}

@@ -174,3 +174,96 @@ test "a worker notices that there is nothing to do" {
     discard Sharing
     expect($counting.wait() == 1000)
 }
+
+// Counts itself after a while.
+task visit(milliseconds u64, $counts Sender<u64>) void {
+    const resting = spawn rest(milliseconds)
+    $resting.wait()
+    // The test may be over.
+    discard counts.send(1)
+}
+
+task countAll($counts Receiver<u64>) u64 {
+    var out u64 = 0
+    while true {
+        const received = counts.receive()
+        const one = received else {
+            return out
+        }
+        out += one
+    }
+    out
+}
+
+task sendMany(
+    $tasks Sender<Task<void>>,
+    $counts Sender<u64>,
+    count u64
+) void {
+    var at u64 = 0
+    while at < count {
+        const sent = tasks.send(spawn visit(at % 3, counts.clone()))
+        sent else {
+            return
+        }
+        at += 1
+    }
+}
+
+test "a keeper holds tasks until they end" {
+    const keeper = Keep()
+    const Channel { sender receiver } = channel<u64>(1)
+    const counting = spawn countAll($receiver)
+    const first = spawn sendMany(keeper.Tasks.clone(), sender.clone(), 500)
+    const second = spawn sendMany(keeper.Tasks.clone(), sender.clone(), 500)
+    $first.wait()
+    $second.wait()
+    discard sender
+    const closing = $keeper.Close()
+    $closing.wait()
+    expect($counting.wait() == 1000)
+}
+
+test "seats are taken again" {
+    var all = seats {
+        tasks = vec.New<seat>()
+        free = vec.New<usize>()
+        count = 0
+    }
+    var at usize = 0
+    while at < 100 {
+        const one = all.next()
+        const two = all.next()
+        expect(one < 2 && two < 2 && one != two && all.count == 2)
+        expect(all.leave(one).IsNone() && all.leave(two).IsNone())
+        at += 1
+    }
+    expect(all.count == 0 && all.tasks.Len() == 2)
+}
+
+// Drops a keeper whose task would take a minute, and waits for its end.
+task dropKeeper() bool {
+    const Channel { sender receiver } = channel<u64>(1)
+    const keeper = Keep()
+    const tasks = keeper.Tasks.clone()
+    const sent = tasks.send(spawn visit(60000, $sender))
+    sent else {
+        return false
+    }
+    discard tasks
+    const resting = spawn rest(20)
+    $resting.wait()
+    discard keeper
+    const received = receiver.receive()
+    // Nobody can count any more, for the task is gone.
+    const count = received else {
+        return true
+    }
+    count > 1
+}
+
+test "a keeper that is dropped ends its tasks" {
+    const dropping = spawn dropKeeper()
+    const isEnded = $dropping.wait()
+    expect(isEnded)
+}

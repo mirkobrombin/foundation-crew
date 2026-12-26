@@ -8,6 +8,9 @@ how much happens at once.
 - `NextWithin` waits only for some time, so that a worker can close what it holds when there is nothing to do.
 - `Jobs` takes the jobs. Give each task that has some a clone of it. A job waits until a worker is free.
 
+- `Keep` makes a `Keeper` that holds tasks which come and go, such as one for each request to a server. `Tasks` takes them, and
+  each is let go as soon as it has ended. `Close` waits for all of them.
+
 Who was busy last gets the next job first. With little to do, few workers do it all, and the others can rest or close what they
 hold. When a worker ends, the others go on without it.
 
